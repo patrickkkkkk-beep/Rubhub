@@ -42,11 +42,34 @@ function getRoomState(roomCode) {
     rooms.set(roomCode, {
       code: roomCode,
       players: new Map(),
-      customMapCode: null
+      customMapCode: null,
+      squidPhase: 'GREEN',
+      squidTimer: 4.6,
+      squidLastTick: Date.now()
     });
   }
   return rooms.get(roomCode);
 }
+
+// One authoritative Squid Game light cycle per room. Every client receives the same phase.
+setInterval(() => {
+  const now = Date.now();
+  for (const [roomCode, room] of rooms.entries()) {
+    const squidPlayers = Array.from(room.players.values()).filter((p) => p.mode === 'squid');
+    if (squidPlayers.length === 0) continue;
+    const dt = Math.min(0.25, Math.max(0, (now - room.squidLastTick) / 1000));
+    room.squidLastTick = now;
+    room.squidTimer -= dt;
+    if (room.squidTimer <= 0) {
+      room.squidPhase = room.squidPhase === 'GREEN' ? 'RED' : 'GREEN';
+      room.squidTimer = room.squidPhase === 'GREEN' ? 4.6 : 3.2;
+      io.to(roomCode).emit('squid_state', {
+        phase: room.squidPhase,
+        timer: room.squidTimer
+      });
+    }
+  }
+}, 100);
 
 io.on('connection', (socket) => {
   let currentRoomCode = null;
@@ -68,12 +91,13 @@ io.on('connection', (socket) => {
     socket.join(roomCode);
 
     const room = getRoomState(roomCode);
+    const hadSquidPlayers = Array.from(room.players.values()).some((p) => p.mode === 'squid');
     const playerInfo = {
       id: socket.id,
       username: String(payload.username || 'بازیکن').slice(0, 16),
       colors: payload.colors || { head: '#facc15', torso: '#2563eb', arms: '#facc15', legs: '#16a34a' },
       x: Number(payload.x) || 0,
-      y: Number(payload.y) || 2,
+      y: Number.isFinite(Number(payload.y)) ? Number(payload.y) : 0,
       z: Number(payload.z) || 0,
       rotY: Number(payload.rotY) || 0,
       grounded: payload.grounded !== false,
@@ -83,15 +107,24 @@ io.on('connection', (socket) => {
       mode: String(payload.mode || 'squid')
     };
     room.players.set(socket.id, playerInfo);
+    if (playerInfo.mode === 'squid' && !hadSquidPlayers) {
+      room.squidPhase = 'GREEN';
+      room.squidTimer = 4.6;
+      room.squidLastTick = Date.now();
+    }
 
     const existingPlayers = Array.from(room.players.values()).filter((p) => p.id !== socket.id);
     socket.emit('room_joined', {
       roomCode,
       myId: socket.id,
       players: existingPlayers,
-      customMapCode: room.customMapCode
+      customMapCode: room.customMapCode,
+      squidState: { phase: room.squidPhase, timer: room.squidTimer }
     });
 
+    if (playerInfo.mode === 'squid') {
+      socket.emit('squid_state', { phase: room.squidPhase, timer: room.squidTimer });
+    }
     socket.to(roomCode).emit('player_joined', playerInfo);
   });
 
@@ -104,7 +137,7 @@ io.on('connection', (socket) => {
       username: String(data.username || existing.username || 'بازیکن').slice(0, 16),
       colors: data.colors || existing.colors,
       x: Number(data.x) || 0,
-      y: Number(data.y) || 2,
+      y: Number.isFinite(Number(data.y)) ? Number(data.y) : 0,
       z: Number(data.z) || 0,
       rotY: Number(data.rotY) || 0,
       grounded: data.grounded !== false,

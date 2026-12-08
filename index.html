@@ -1892,15 +1892,32 @@ void main() {
             }
         }
 
-        function startSquidGreenLight() {
-            GAME.squidPhase = 'GREEN';
-            GAME.squidTimer = 4.6;
+        function applySquidPhase(phase, timer = 0) {
+            const changed = GAME.squidPhase !== phase;
+            GAME.squidPhase = phase;
+            GAME.squidTimer = Number(timer) || (phase === 'GREEN' ? 4.6 : 3.2);
             const hud = document.getElementById('squid-hud');
-            hud.textContent = '🟢 حرکت کن! (چراغ سبز)';
-            hud.className = 'fixed top-2.5 left-1/2 -translate-x-1/2 px-5 py-1.5 rounded-full font-black text-xs sm:text-sm shadow-2xl border-2 bg-emerald-600 text-white border-emerald-300 z-30';
-            if (dollLaserScan) dollLaserScan.visible = false;
-            setDollAlertEyes(false);
-            AudioEngine.playSquidChant(4.5);
+            if (phase === 'GREEN') {
+                hud.textContent = '🟢 حرکت کن! (چراغ سبز)';
+                hud.className = 'fixed top-2.5 left-1/2 -translate-x-1/2 px-5 py-1.5 rounded-full font-black text-xs sm:text-sm shadow-2xl border-2 bg-emerald-600 text-white border-emerald-300 z-30';
+                if (dollLaserScan) dollLaserScan.visible = false;
+                setDollAlertEyes(false);
+                if (changed) AudioEngine.playSquidChant(Math.max(1, GAME.squidTimer));
+            } else {
+                hud.textContent = '🔴 ایست! تکان نخور! (چراغ قرمز)';
+                hud.className = 'fixed top-2.5 left-1/2 -translate-x-1/2 px-5 py-1.5 rounded-full font-black text-xs sm:text-sm shadow-2xl border-2 bg-rose-600 text-white border-rose-300 z-30';
+                if (dollLaserScan) dollLaserScan.visible = true;
+                setDollAlertEyes(true);
+                if (changed) {
+                    GAME.squidGraceTimer = 0.55;
+                    AudioEngine.stopSquidChant();
+                    AudioEngine.redLightStop();
+                }
+            }
+        }
+
+        function startSquidGreenLight() {
+            applySquidPhase('GREEN', 4.6);
         }
 
         function triggerSpecialAction() {
@@ -2247,7 +2264,7 @@ void main() {
                 name: player.username || 'بازیکن',
                 colors: player.colors || GAME.colors,
                 x: Number(player.x) || 0,
-                y: Number(player.y) || 2,
+                y: Number.isFinite(Number(player.y)) ? Number(player.y) : 0,
                 z: Number(player.z) || 0,
                 rotY: Number(player.rotY) || 0,
                 grounded: player.grounded !== false,
@@ -2312,6 +2329,11 @@ void main() {
                 showToast(`👋 ${player.username || 'یک بازیکن'} وارد اتاق شد`);
             });
             roomSocket.on('player_state', player => handleIncomingPacket(packetFromServerPlayer(player)));
+            roomSocket.on('squid_state', state => {
+                if (GAME.mode === 'squid' && state && (state.phase === 'GREEN' || state.phase === 'RED')) {
+                    applySquidPhase(state.phase, state.timer);
+                }
+            });
             roomSocket.on('player_left', data => {
                 const id = data && data.id;
                 const player = remotePeers.get(id);
@@ -2391,14 +2413,14 @@ void main() {
                 let rp = remotePeers.get(data.senderId);
                 if (!rp) {
                     rp = new RobHubAvatar(data.senderId, data.name || 'دوست', data.colors || GAME.colors, false);
-                    rp.position.set(data.x || 0, data.y || 2, data.z || 0);
+                    rp.position.set(Number(data.x) || 0, Number.isFinite(Number(data.y)) ? Number(data.y) : 0, Number(data.z) || 0);
                     remotePeers.set(data.senderId, rp);
                     updatePlayersDrawer();
                 }
                 rp.name = data.name || 'دوست';
                 rp.nameBadge.textContent = rp.name;
                 if (data.colors) rp.applyColors(data.colors);
-                rp.targetPos.set(data.x || 0, data.y || 2, data.z || 0);
+                rp.targetPos.set(Number(data.x) || 0, Number.isFinite(Number(data.y)) ? Number(data.y) : 0, Number(data.z) || 0);
                 rp.targetRotY = data.rotY || 0;
                 rp.grounded = data.grounded !== false;
                 rp.hasWeapon = !!data.hasWeapon;
@@ -2536,6 +2558,10 @@ void main() {
 
             // SQUID GAME (130m Track + Doll Head Rotation + Fair 0.55s Buffer)
             if (GAME.mode === 'squid' && dollGroup) {
+                // In multiplayer, the Render server owns the light cycle so every player sees the same phase.
+                if (roomSocketReady && roomSocket && roomSocket.connected) {
+                    // Phase changes arrive through the 'squid_state' socket event.
+                } else {
                 GAME.squidTimer -= dt;
                 const hud = document.getElementById('squid-hud');
 
@@ -2555,6 +2581,7 @@ void main() {
                     }
                 }
 
+                }
                 const headNode = dollGroup.userData ? dollGroup.userData.headGroup : dollGroup;
                 const targetHeadRot = GAME.squidPhase === 'RED' ? -Math.PI : 0;
                 headNode.rotation.y = THREE.MathUtils.lerp(headNode.rotation.y, targetHeadRot, 11 * dt);
